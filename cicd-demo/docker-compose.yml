@@ -7,3 +7,4 @@ services:
     environment:
       APP_ENV: ${APP_ENV:-local}
     restart: unless-stopped
+    
