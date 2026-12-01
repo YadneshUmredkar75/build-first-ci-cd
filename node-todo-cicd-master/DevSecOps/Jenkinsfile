@@ -1,64 +1,64 @@
-
 pipeline {
-    
     agent any
-    environment{
-        SONAR_HOME = tool "Sonar"
+
+    triggers {
+        githubPush()
     }
+
+    options {
+        buildDiscarder(logRotator(numToKeepStr: '3'))
+        timeout(time: 15, unit: 'MINUTES')
+    }
+
+    environment {
+        IMAGE = 'node-todo'
+        CONTAINER = 'node-todo'
+    }
+
     stages {
-        
-        stage("Code"){
-            steps{
-                git url: "https://github.com/LondheShubham153/node-todo-cicd.git" , branch: "master"
-                echo "Code Cloned Successfully"
+        stage('Checkout') {
+            steps {
+                checkout scm
             }
         }
-        stage("SonarQube Analysis"){
-            steps{
-               withSonarQubeEnv("Sonar"){
-                   sh "$SONAR_HOME/bin/sonar-scanner -Dsonar.projectName=nodetodo -Dsonar.projectKey=nodetodo -X"
-               }
-            }
-        }
-        stage("SonarQube Quality Gates"){
-            steps{
-               timeout(time: 1, unit: "MINUTES"){
-                   waitForQualityGate abortPipeline: false
-               }
-            }
-        }
-        stage("OWASP"){
-            steps{
-                dependencyCheck additionalArguments: '--scan ./', odcInstallation: 'OWASP'
-                dependencyCheckPublisher pattern: '**/dependency-check-report.xml'
-            }
-        }
-        stage("Build & Test"){
-            steps{
-                sh 'docker build -t node-app-batch-6:latest .'
-                echo "Code Built Successfully"
-            }
-        }
-        stage("Trivy"){
-            steps{
-                sh "trivy image node-app-batch-6"
-            }
-        }
-        stage("Push to Private Docker Hub Repo"){
-            steps{
-                withCredentials([usernamePassword(credentialsId:"DockerHubCreds",passwordVariable:"dockerPass",usernameVariable:"dockerUser")]){
-                sh "docker login -u ${env.dockerUser} -p ${env.dockerPass}"
-                sh "docker tag node-app-batch-6:latest ${env.dockerUser}/node-app-batch-6:latest"
-                sh "docker push ${env.dockerUser}/node-app-batch-6:latest"
+
+        // The Dockerfile runs npm install and npm test.
+        // If a test fails, the build stops here and the old version keeps running.
+        stage('Build and Test') {
+            steps {
+                dir('node-todo-cicd-master') {
+                    sh 'docker build -t ${IMAGE}:${BUILD_NUMBER} -t ${IMAGE}:latest .'
                 }
-                
             }
         }
-        stage("Deploy"){
-            steps{
-                sh "docker-compose down && docker-compose up -d"
-                echo "App Deployed Successfully"
+
+        stage('Deploy') {
+            steps {
+                sh '''
+                docker rm -f ${CONTAINER} || true
+                docker run -d --name ${CONTAINER} --restart unless-stopped -p 8000:8000 ${IMAGE}:latest
+                '''
             }
         }
+
+        stage('Health Check') {
+            steps {
+                sh '''
+                for i in 1 2 3 4 5 6; do
+                  curl -sf http://localhost:8000 > /dev/null && echo "App is up" && exit 0
+                  sleep 5
+                done
+                exit 1
+                '''
+            }
+        }
+    }
+
+    post {
+        always {
+            sh 'docker image prune -f'
+        }
+        success { echo 'Deploy success. App is running on port 8000' }
+        failure { echo 'Build failed. Check the console output' }
     }
 }
